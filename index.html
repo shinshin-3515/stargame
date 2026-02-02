@@ -1,0 +1,709 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>隕石回避ゲーム（常時オート射撃）</title>
+  <style>
+    :root { color-scheme: dark; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      background: radial-gradient(1200px 700px at 50% 25%, #0b1025 0%, #050714 60%, #02030b 100%);
+      overflow: hidden;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans JP", sans-serif;
+      touch-action: none;
+      user-select: none;
+    }
+    canvas { display:block; width:100vw; height:100vh; }
+
+    .hud{
+      position: fixed; left:16px; top:14px;
+      display:grid; gap:6px; z-index:10; pointer-events:none;
+      text-shadow: 0 2px 12px rgba(0,0,0,.6);
+    }
+    .hud .row{ display:flex; gap:14px; align-items:baseline; flex-wrap: wrap; }
+    .pill{
+      background: rgba(0,0,0,.38);
+      border: 1px solid rgba(255,255,255,.12);
+      border-radius: 999px;
+      padding: 6px 10px;
+      font-size: 14px;
+      line-height: 1;
+      backdrop-filter: blur(6px);
+    }
+    .big{ font-size:20px; font-weight:700; letter-spacing:.02em; }
+
+    .center-overlay{
+      position: fixed; inset:0; display:grid; place-items:center;
+      z-index:11; pointer-events:none; text-align:center; padding:24px;
+    }
+    .panel{
+      width:min(560px,92vw);
+      background: rgba(0,0,0,.45);
+      border: 1px solid rgba(255,255,255,.15);
+      border-radius: 18px;
+      padding: 18px 18px 16px;
+      backdrop-filter: blur(10px);
+      box-shadow: 0 20px 60px rgba(0,0,0,.55);
+    }
+    .panel h1{ margin:0 0 8px; font-size:22px; }
+    .panel p{
+      margin:8px 0; color:rgba(255,255,255,.85);
+      line-height:1.45; font-size:14px; white-space: pre-line;
+    }
+    .panel .hint{ margin-top:10px; opacity:.9; font-size:13px; }
+    .panel .btnrow{
+      display:flex; gap:10px; justify-content:center;
+      margin-top:12px; pointer-events:auto; flex-wrap: wrap;
+    }
+    button{
+      appearance:none;
+      border:1px solid rgba(255,255,255,.18);
+      background: rgba(255,255,255,.10);
+      color:#fff;
+      padding:10px 14px;
+      border-radius:12px;
+      font-weight:700;
+      cursor:pointer;
+      backdrop-filter: blur(10px);
+      transition: transform .06s ease, background .15s ease;
+    }
+    button:active{ transform: translateY(1px) scale(.99); }
+    button:hover{ background: rgba(255,255,255,.14); }
+
+    /* モバイル向け仮想パッド（移動のみ） */
+    .pad{
+      position: fixed; left:0; right:0; bottom:10px;
+      display:grid; place-items:center; z-index:12;
+    }
+    .pad .grid{
+      width:min(420px, 96vw);
+      display:grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap:10px;
+      pointer-events:auto;
+    }
+    .padbtn{
+      height:54px;
+      border-radius:16px;
+      border:1px solid rgba(255,255,255,.16);
+      background: rgba(0,0,0,.35);
+      color: rgba(255,255,255,.92);
+      font-size: 18px;
+      font-weight: 800;
+      display:grid;
+      place-items:center;
+      backdrop-filter: blur(10px);
+      touch-action: none;
+    }
+    .padbtn:active{ background: rgba(255,255,255,.10); }
+
+    @media (hover:hover) and (pointer:fine) {
+      .pad{ display:none; } /* PCでは非表示 */
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+
+  <div class="hud">
+    <div class="row">
+      <div class="pill big" id="score">SCORE 0</div>
+      <div class="pill" id="best">BEST 0</div>
+      <div class="pill" id="level">Lv 1</div>
+      <div class="pill" id="hp">HP 3</div>
+      <div class="pill" id="kills">KILLS 0</div>
+    </div>
+    <div class="row">
+      <div class="pill" id="tips">移動: WASD/矢印　射撃: 自動　Pause: Space</div>
+    </div>
+  </div>
+
+  <div class="center-overlay" id="overlay">
+    <div class="panel">
+      <h1 id="ovTitle">隕石回避ゲーム（常時オート射撃）</h1>
+      <p id="ovText">隕石を避けつつ、自動レーザーで破壊！</p>
+      <p class="hint">開始：Enter / クリック / タップ<br>Space：一時停止 / 再開</p>
+      <div class="btnrow">
+        <button id="startBtn">スタート</button>
+        <button id="resetBestBtn">BESTリセット</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="pad" aria-label="virtual pad">
+    <div class="grid">
+      <div class="padbtn" data-k="ArrowLeft">◀</div>
+      <div class="padbtn" data-k="ArrowUp">▲</div>
+      <div class="padbtn" data-k="ArrowRight">▶</div>
+      <div class="padbtn" data-k="ArrowDown">▼</div>
+      <div class="padbtn" data-k="Space">⏸</div>
+      <div class="padbtn" data-k="Enter">▶︎</div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  // ===== Canvas =====
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  function resize() {
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    canvas.width  = Math.floor(innerWidth * dpr);
+    canvas.height = Math.floor(innerHeight * dpr);
+    canvas.style.width = innerWidth + "px";
+    canvas.style.height = innerHeight + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  addEventListener('resize', resize, { passive:true });
+  resize();
+
+  // ===== UI =====
+  const $score = document.getElementById('score');
+  const $best  = document.getElementById('best');
+  const $level = document.getElementById('level');
+  const $hp    = document.getElementById('hp');
+  const $kills = document.getElementById('kills');
+  const $overlay = document.getElementById('overlay');
+  const $ovTitle = document.getElementById('ovTitle');
+  const $ovText  = document.getElementById('ovText');
+  const $startBtn = document.getElementById('startBtn');
+  const $resetBestBtn = document.getElementById('resetBestBtn');
+
+  const BEST_KEY = "meteor_dodge_best_v3_autofire";
+  let bestScore = Number(localStorage.getItem(BEST_KEY) || 0);
+  $best.textContent = `BEST ${bestScore}`;
+
+  // ===== Helpers =====
+  const rand = (a,b)=> a + Math.random()*(b-a);
+  const clamp = (v,a,b)=> Math.max(a, Math.min(b, v));
+  function circleHit(ax, ay, ar, bx, by, br) {
+    const dx = ax - bx, dy = ay - by;
+    const rr = ar + br;
+    return (dx*dx + dy*dy) <= rr*rr;
+  }
+
+  // ===== Entities =====
+  const ship = { x: innerWidth*0.5, y: innerHeight*0.75, r:16, speed:320, invuln:0 };
+
+  let meteors = [];
+  let bullets = [];
+  let stars = [];
+  let particles = [];
+
+  // ===== State =====
+  let lastT = 0;
+  let running = false;
+  let paused = false;
+  let gameOver = false;
+
+  let score = 0;
+  let level = 1;
+  let hp = 3;
+  let kills = 0;
+
+  // Difficulty
+  let timeAlive = 0;
+  let spawnAcc = 0;
+  let spawnRate = 1.2;
+  let meteorSpeedBase = 220;
+
+  // Auto fire
+  let fireCooldown = 0;
+  const FIRE_INTERVAL = 0.10; // 秒（短くすると強くなる）
+  const BULLET_SPEED = 900;   // px/s
+  const BULLET_LIFE  = 1.2;   // 秒
+
+  // ===== Stars =====
+  function initStars() {
+    stars = [];
+    const n = Math.floor((innerWidth*innerHeight)/12000);
+    for (let i=0;i<n;i++){
+      stars.push({ x:Math.random()*innerWidth, y:Math.random()*innerHeight, r:rand(0.6,1.6), a:rand(0.25,0.9), s:rand(8,32) });
+    }
+  }
+  initStars();
+  addEventListener('resize', initStars, { passive:true });
+
+  function drawBackground(dt) {
+    for (const st of stars) {
+      st.y += st.s*dt;
+      if (st.y > innerHeight+10) { st.y = -10; st.x = Math.random()*innerWidth; }
+    }
+    ctx.fillStyle = "#070a18";
+    ctx.fillRect(0,0,innerWidth,innerHeight);
+
+    for (const st of stars) {
+      ctx.globalAlpha = st.a;
+      ctx.fillStyle = "#fff";
+      ctx.beginPath();
+      ctx.arc(st.x, st.y, st.r, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawShip() {
+    const blink = ship.invuln>0 ? (Math.floor(performance.now()/80)%2===0) : false;
+    if (blink) return;
+
+    ctx.save();
+    ctx.translate(ship.x, ship.y);
+
+    // shadow
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = "#000";
+    ctx.beginPath();
+    ctx.ellipse(0, ship.r+10, ship.r*0.9, ship.r*0.35, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // body
+    ctx.fillStyle = "#dbeafe";
+    ctx.strokeStyle = "rgba(255,255,255,.35)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -ship.r*1.25);
+    ctx.lineTo(ship.r*0.95, ship.r*1.15);
+    ctx.lineTo(0, ship.r*0.7);
+    ctx.lineTo(-ship.r*0.95, ship.r*1.15);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // cockpit
+    ctx.fillStyle = "rgba(56,189,248,.85)";
+    ctx.beginPath();
+    ctx.arc(0, -ship.r*0.15, ship.r*0.35, 0, Math.PI*2);
+    ctx.fill();
+
+    // cannon
+    ctx.strokeStyle = "rgba(56,189,248,.9)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, -ship.r*1.25);
+    ctx.lineTo(0, -ship.r*1.75);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawMeteor(m) {
+    ctx.save();
+    ctx.translate(m.x, m.y);
+    ctx.rotate(m.rot);
+
+    // tail
+    ctx.globalAlpha = 0.7;
+    ctx.strokeStyle = "rgba(255,180,80,.9)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-m.r*0.2, 0);
+    ctx.lineTo(-m.r*2.2, 0);
+    ctx.stroke();
+
+    // body
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "#a78bfa";
+    ctx.strokeStyle = "rgba(255,255,255,.2)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0,0,m.r,0,Math.PI*2);
+    ctx.fill();
+    ctx.stroke();
+
+    // crater
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = "#000";
+    ctx.beginPath();
+    ctx.arc(m.r*0.25, -m.r*0.15, m.r*0.25, 0, Math.PI*2);
+    ctx.fill();
+
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  function drawBullet(b) {
+    ctx.save();
+    ctx.translate(b.x, b.y);
+
+    ctx.globalAlpha = 0.95;
+    ctx.strokeStyle = "rgba(34,211,238,.95)";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(0, 10);
+    ctx.lineTo(0, -10);
+    ctx.stroke();
+
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(0, 14);
+    ctx.lineTo(0, -14);
+    ctx.stroke();
+
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  function spawnExplosion(x, y, power=1) {
+    const n = Math.floor(18*power);
+    for (let i=0;i<n;i++){
+      const a = rand(0, Math.PI*2);
+      const sp = rand(70, 260) * power;
+      particles.push({
+        x, y,
+        vx: Math.cos(a)*sp,
+        vy: Math.sin(a)*sp,
+        r: rand(1.2, 3.2)*power,
+        life: rand(0.25, 0.55),
+      });
+    }
+  }
+
+  function updateParticles(dt) {
+    for (const p of particles) {
+      p.x += p.vx*dt;
+      p.y += p.vy*dt;
+      p.vx *= 0.98;
+      p.vy *= 0.98;
+      p.life -= dt;
+    }
+    particles = particles.filter(p => p.life > 0);
+  }
+
+  function drawParticles() {
+    for (const p of particles) {
+      ctx.globalAlpha = Math.max(0, p.life) * 1.6;
+      ctx.fillStyle = "rgba(253,186,116,1)";
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ===== Input =====
+  const keys = new Set();
+  addEventListener('keydown', (e) => {
+    const k = e.code;
+    if (k === "Space") e.preventDefault();
+    keys.add(k);
+
+    if (k === "Space") {
+      if (running && !gameOver) paused = !paused;
+    }
+    if ((k === "Enter" || k === "NumpadEnter") && (!running || gameOver)) {
+      startGame();
+    }
+  }, { passive:false });
+  addEventListener('keyup', (e)=> keys.delete(e.code), { passive:true });
+
+  // クリック/タップで開始（プレイ中は何もしない）
+  canvas.addEventListener('pointerdown', () => {
+    if (!running || gameOver) startGame();
+  }, { passive:true });
+
+  // 仮想パッド
+  for (const el of document.querySelectorAll('.padbtn')) {
+    const code = el.getAttribute('data-k');
+    const press = (down) => {
+      if (code === "Space") {
+        if (down && running && !gameOver) paused = !paused;
+        return;
+      }
+      if (code === "Enter") {
+        if (down && (!running || gameOver)) startGame();
+        return;
+      }
+      if (down) keys.add(code); else keys.delete(code);
+    };
+    el.addEventListener('pointerdown', (e)=>{ e.preventDefault(); el.setPointerCapture(e.pointerId); press(true); }, {passive:false});
+    el.addEventListener('pointerup', ()=>press(false), {passive:true});
+    el.addEventListener('pointercancel', ()=>press(false), {passive:true});
+    el.addEventListener('pointerleave', ()=>press(false), {passive:true});
+  }
+
+  // ===== Game control =====
+  function syncHUD() {
+    $score.textContent = `SCORE ${Math.floor(score)}`;
+    $best.textContent  = `BEST ${bestScore}`;
+    $level.textContent = `Lv ${level}`;
+    $hp.textContent    = `HP ${hp}`;
+    $kills.textContent = `KILLS ${kills}`;
+  }
+
+  function showOverlay(title, text, btnText="スタート") {
+    $ovTitle.textContent = title;
+    $ovText.textContent = text;
+    $startBtn.textContent = btnText;
+    $overlay.style.display = "grid";
+  }
+  function hideOverlay(){ $overlay.style.display = "none"; }
+
+  function resetState() {
+    ship.x = innerWidth*0.5;
+    ship.y = innerHeight*0.75;
+    ship.invuln = 0;
+
+    meteors = [];
+    bullets = [];
+    particles = [];
+
+    lastT = performance.now();
+    running = false;
+    paused = false;
+    gameOver = false;
+
+    score = 0;
+    level = 1;
+    hp = 3;
+    kills = 0;
+
+    timeAlive = 0;
+    spawnAcc = 0;
+    spawnRate = 1.2;
+    meteorSpeedBase = 220;
+
+    fireCooldown = 0;
+
+    syncHUD();
+  }
+
+  function startGame() {
+    if (!running) {
+      running = true;
+      paused = false;
+      gameOver = false;
+      hideOverlay();
+      lastT = performance.now();
+      requestAnimationFrame(loop);
+    } else if (gameOver) {
+      resetState();
+      running = true;
+      hideOverlay();
+      lastT = performance.now();
+      requestAnimationFrame(loop);
+    }
+  }
+
+  function endGame() {
+    gameOver = true;
+    running = false;
+    paused = false;
+
+    if (Math.floor(score) > bestScore) {
+      bestScore = Math.floor(score);
+      localStorage.setItem(BEST_KEY, String(bestScore));
+    }
+    syncHUD();
+    showOverlay(
+      "ゲームオーバー",
+      `スコア：${Math.floor(score)}\n撃破数：${kills}\n\nもう一度やりますか？`,
+      "リトライ"
+    );
+  }
+
+  $startBtn.addEventListener('click', ()=>startGame());
+  $resetBestBtn.addEventListener('click', ()=>{
+    bestScore = 0;
+    localStorage.removeItem(BEST_KEY);
+    syncHUD();
+  });
+
+  // ===== Spawning =====
+  function spawnMeteor() {
+    const edge = Math.random();
+    let x, y;
+
+    const targetX = ship.x + rand(-120, 120);
+    const targetY = ship.y + rand(-80, 80);
+
+    const r = rand(10, 26);
+    const speed = meteorSpeedBase * rand(0.75, 1.25);
+
+    if (edge < 0.6) { x = rand(-60, innerWidth+60); y = -80; }
+    else if (edge < 0.8) { x = -80; y = rand(0, innerHeight*0.6); }
+    else { x = innerWidth+80; y = rand(0, innerHeight*0.6); }
+
+    const dx = targetX - x, dy = targetY - y;
+    const L = Math.hypot(dx, dy) || 1;
+
+    meteors.push({
+      x, y,
+      vx: (dx/L)*speed,
+      vy: (dy/L)*speed,
+      r,
+      rot: rand(0, Math.PI*2),
+      rotSpd: rand(-2.4, 2.4),
+      hp: Math.ceil(r / 10), // 大きい隕石は硬い
+    });
+  }
+
+  function spawnBullet() {
+    bullets.push({
+      x: ship.x,
+      y: ship.y - ship.r*1.8,
+      vx: 0,
+      vy: -BULLET_SPEED,
+      r: 5,
+      life: BULLET_LIFE,
+    });
+    // 発射エフェクト（控えめ）
+    spawnExplosion(ship.x, ship.y - ship.r*1.85, 0.25);
+  }
+
+  // ===== Update =====
+  function update(dt) {
+    // Difficulty
+    timeAlive += dt;
+    const newLevel = 1 + Math.floor(timeAlive / 10);
+    if (newLevel !== level) level = newLevel;
+
+    spawnRate = 1.2 + (level - 1) * 0.35;
+    meteorSpeedBase = 220 + (level - 1) * 24;
+
+    score += dt * 10;
+
+    // Move
+    let ax = 0, ay = 0;
+    if (keys.has("ArrowLeft") || keys.has("KeyA")) ax -= 1;
+    if (keys.has("ArrowRight")|| keys.has("KeyD")) ax += 1;
+    if (keys.has("ArrowUp")   || keys.has("KeyW")) ay -= 1;
+    if (keys.has("ArrowDown") || keys.has("KeyS")) ay += 1;
+    const al = Math.hypot(ax, ay);
+    if (al > 0) { ax/=al; ay/=al; }
+
+    ship.x += ax * ship.speed * dt;
+    ship.y += ay * ship.speed * dt;
+    ship.x = clamp(ship.x, ship.r + 8, innerWidth - ship.r - 8);
+    ship.y = clamp(ship.y, ship.r + 8, innerHeight - ship.r - 8);
+
+    // Auto fire always
+    fireCooldown = Math.max(0, fireCooldown - dt);
+    while (fireCooldown <= 0) {
+      spawnBullet();
+      fireCooldown += FIRE_INTERVAL;
+      // 無限ループ防止（dtが極端に大きい場合）
+      if (fireCooldown > 1) break;
+    }
+
+    // Spawn meteors
+    spawnAcc += dt * spawnRate;
+    while (spawnAcc >= 1) { spawnAcc -= 1; spawnMeteor(); }
+
+    // Update meteors
+    for (const m of meteors) {
+      m.x += m.vx * dt;
+      m.y += m.vy * dt;
+      m.rot += m.rotSpd * dt;
+    }
+    meteors = meteors.filter(m =>
+      m.x > -240 && m.x < innerWidth + 240 &&
+      m.y > -240 && m.y < innerHeight + 300
+    );
+
+    // Update bullets
+    for (const b of bullets) {
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.life -= dt;
+    }
+    bullets = bullets.filter(b => b.life > 0 && b.y > -100);
+
+    // Particles
+    updateParticles(dt);
+
+    // Invuln
+    if (ship.invuln > 0) ship.invuln = Math.max(0, ship.invuln - dt);
+
+    // Collisions: bullets vs meteors
+    for (let i = bullets.length - 1; i >= 0; i--) {
+      const b = bullets[i];
+      let hit = false;
+
+      for (let j = meteors.length - 1; j >= 0; j--) {
+        const m = meteors[j];
+        if (circleHit(b.x, b.y, b.r, m.x, m.y, m.r)) {
+          m.hp -= 1;
+          hit = true;
+          spawnExplosion(b.x, b.y, 0.55);
+
+          if (m.hp <= 0) {
+            kills += 1;
+            score += Math.floor(m.r * 1.8);
+            spawnExplosion(m.x, m.y, 1 + m.r/22);
+            meteors.splice(j, 1);
+          }
+          break;
+        }
+      }
+      if (hit) bullets.splice(i, 1);
+    }
+
+    // Collisions: ship vs meteors
+    if (ship.invuln <= 0) {
+      for (const m of meteors) {
+        if (circleHit(ship.x, ship.y, ship.r * 0.75, m.x, m.y, m.r * 0.9)) {
+          hp -= 1;
+          ship.invuln = 1.2;
+          spawnExplosion(ship.x, ship.y, 1.0);
+          m.hp = 0; // 衝突隕石は消す
+          break;
+        }
+      }
+      meteors = meteors.filter(m => m.hp > 0);
+      if (hp <= 0) endGame();
+    }
+
+    syncHUD();
+  }
+
+  // ===== Render =====
+  function render(dt) {
+    drawBackground(dt);
+
+    for (const m of meteors) drawMeteor(m);
+    for (const b of bullets) drawBullet(b);
+
+    drawShip();
+    drawParticles();
+
+    if (paused) {
+      ctx.save();
+      ctx.fillStyle = "rgba(0,0,0,.45)";
+      ctx.fillRect(0,0,innerWidth, innerHeight);
+      ctx.fillStyle = "rgba(255,255,255,.9)";
+      ctx.font = "700 28px system-ui, -apple-system, 'Noto Sans JP', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("PAUSED", innerWidth/2, innerHeight/2 - 10);
+      ctx.font = "500 14px system-ui, -apple-system, 'Noto Sans JP', sans-serif";
+      ctx.fillText("Space / ⏸ で再開", innerWidth/2, innerHeight/2 + 18);
+      ctx.restore();
+    }
+  }
+
+  // ===== Loop =====
+  function loop(t) {
+    if (!running) return;
+    const dt = Math.min(0.050, (t - lastT) / 1000); // 最大50ms
+    lastT = t;
+
+    if (!paused && !gameOver) update(dt);
+    render(dt);
+
+    requestAnimationFrame(loop);
+  }
+
+  // ===== init =====
+  resetState();
+  showOverlay(
+    "隕石回避ゲーム（常時オート射撃）",
+    "隕石を避けつつ、自動レーザーで破壊！\n\n移動：WASD/矢印\n射撃：自動（常時）\n開始：Enter / クリック / タップ\nPause：Space",
+    "スタート"
+  );
+})();
+</script>
+</body>
+</html>
